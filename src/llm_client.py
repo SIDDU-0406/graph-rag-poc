@@ -2,7 +2,7 @@ import os
 import base64
 import logging
 import copy
-from typing import Optional, Union, Dict, Any, List
+from typing import Optional, Union, Dict, Any, List, Generator
 from pathlib import Path
 
 # Third-party imports for resilience and validation
@@ -33,7 +33,7 @@ class LLMConfig(BaseModel):
 class LLMClient:
     """
     A robust, reusable client for interacting with OpenAI models.
-    Handles text, images, retries, and error logging.
+    Handles text, images, retries, error logging, and streaming.
     """
 
     def __init__(self, api_key: Optional[str] = None):
@@ -127,6 +127,48 @@ class LLMClient:
             logger.error(f"OpenAI API Error: {e}")
             raise
 
+    def generate_stream(
+        self, 
+        messages: List[Dict[str, Any]], 
+        config: Optional[LLMConfig] = None
+    ) -> Generator[str, None, None]:
+        """
+        Generates a streaming response from messages.
+        Yields tokens one at a time as they arrive from OpenAI.
+        
+        Args:
+            messages: List of message dicts (Standard OpenAI format).
+            config: Configuration overrides.
+            
+        Yields:
+            str: Each token/chunk as it arrives.
+        """
+        cfg = config or LLMConfig()
+        
+        # Pre-process messages to handle any local images
+        ready_messages = self._process_message_content(messages)
+        
+        params = {
+            "model": cfg.model_name,
+            "messages": ready_messages,
+            "temperature": cfg.temperature,
+            "max_tokens": cfg.max_tokens,
+            "stream": True,  # Enable streaming
+        }
+        
+        try:
+            logger.info(f"Streaming request to {cfg.model_name} | Messages: {len(messages)}")
+            
+            stream = self.client.chat.completions.create(**params)
+            
+            for chunk in stream:
+                if chunk.choices[0].delta.content is not None:
+                    yield chunk.choices[0].delta.content
+                    
+        except openai.APIError as e:
+            logger.error(f"OpenAI API Error during streaming: {e}")
+            raise
+
     def generate_from_messages(
         self, 
         messages: List[Dict[str, Any]], 
@@ -190,26 +232,13 @@ if __name__ == "__main__":
     response = llm.generate_from_messages(chat_history)
     print(f"Response: {response}\n")
 
-    #Example 2: History with Images (Mixed Media)
-    #Note: You can pass a local path directly, and the client handles the base64 conversion!
-    print("--- Testing Mixed Media History ---")
-    mixed_history = [
-       {"role": "user", "content": "I am designing a website."},
-       {"role": "user", "content": [
-           {"type": "text", "text": "Can you critique this layout?"},
-           {"type": "image_url", "image_url": {"url": "./src/sample_image.jpg"}} 
-       ]}
+    # Example 2: Test Streaming
+    print("--- Testing Streaming ---")
+    stream_history = [
+        {"role": "system", "content": "You are a helpful assistant."},
+        {"role": "user", "content": "Count from 1 to 10 slowly."}
     ]
-    response = llm.generate_from_messages(mixed_history)
-    print(f"Image Response: {response}\n")
-
-    # # Multimodal call with image
-    # print("--- Testing Multimodal Generation ---")
-    # image_url = "https://upload.wikimedia.org/wikipedia/commons/thumb/d/dd/Gfp-wisconsin-madison-the-nature-boardwalk.jpg/2560px-Gfp-wisconsin-madison-the-nature-boardwalk.jpg"
-    # response_image = llm.generate(
-    #     prompt = "Describe the image in detail.",
-    #     image_source = image_url,
-    #     config = LLMConfig(model_name = "gpt-4o-mini",
-    #                     temperature = 0.3)
-    # )
-    # print(f"Image Response: {response_image}\n")
+    print("Streaming: ", end="", flush=True)
+    for token in llm.generate_stream(stream_history):
+        print(token, end="", flush=True)
+    print("\n")
